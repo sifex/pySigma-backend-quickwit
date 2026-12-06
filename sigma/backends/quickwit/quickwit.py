@@ -157,6 +157,8 @@ class QuickwitBackend(TextQueryBackend):
 
     def convert_value_str(self, value: SigmaString, state: ConversionState) -> str:
         """Convert a SigmaString into an unquoted term which can be used in a query"""
+        if not isinstance(value, SigmaString):  # e.g. numbers in IN expressions
+            return str(value)
         return value.convert(
             self.escape_char,
             self.wildcard_multi,

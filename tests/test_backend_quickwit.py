@@ -481,3 +481,21 @@ def test_quickwit_compare_quotes_field_name(quickwit_backend: QuickwitBackend):
                 condition: sel
         """)
     ) == ['"field name":>100']
+
+
+def test_quickwit_in_expression_with_numbers(quickwit_backend: QuickwitBackend):
+    assert quickwit_backend.convert(
+        SigmaCollection.from_yaml("""
+            title: Test
+            status: test
+            logsource:
+                category: test_category
+                product: test_product
+            detection:
+                sel:
+                    EventID:
+                        - 4624
+                        - 4625
+                condition: sel
+        """)
+    ) == ["EventID:IN [4624 4625]"]
