@@ -1,25 +1,25 @@
 import ipaddress
+import re
+from typing import Any, ClassVar, Dict, List, Pattern, Tuple, Union
 
 from sigma.conditions import (
-    ConditionItem,
     ConditionAND,
-    ConditionOR,
-    ConditionNOT,
     ConditionFieldEqualsValueExpression,
+    ConditionItem,
+    ConditionNOT,
+    ConditionOR,
 )
 from sigma.conversion.base import TextQueryBackend
-from sigma.types import SigmaCompareExpression, SigmaString
 from sigma.conversion.state import ConversionState
 from sigma.rule import SigmaRule
-from typing import ClassVar, Dict, Union, List, Any, Pattern, Tuple
-import re
+from sigma.types import SigmaCompareExpression, SigmaString
 
 
 class QuickwitBackend(TextQueryBackend):
     """Quickwit backend."""
 
     name: ClassVar[str] = "Quickwit backend"
-    formats: Dict[str, str] = {
+    formats: ClassVar[Dict[str, str]] = {
         "default": "Plain Quickwit queries",
     }
     requires_pipeline: bool = False
@@ -40,8 +40,9 @@ class QuickwitBackend(TextQueryBackend):
     str_quote: ClassVar[str] = '"'
     escape_char: ClassVar[str] = "\\"
     wildcard_multi: ClassVar[str] = "*"
-    wildcard_single: ClassVar[str] = "*"
-    add_escaped: ClassVar[str] = "\\"
+    wildcard_single: ClassVar[str] = "?"
+    # Characters that are syntactically significant in unquoted Quickwit terms.
+    add_escaped: ClassVar[str] = '+^`:{}"[]()~!\\ '
     filter_chars: ClassVar[str] = ""
 
     re_expression: ClassVar[str] = "{field}:/{regex}/"
@@ -62,7 +63,8 @@ class QuickwitBackend(TextQueryBackend):
 
     convert_or_as_in: ClassVar[bool] = True
     convert_and_as_in: ClassVar[bool] = False
-    in_expressions_allow_wildcards: ClassVar[bool] = True
+    # Quickwit term sets (field:IN [a b]) match exact tokens and do not support wildcards.
+    in_expressions_allow_wildcards: ClassVar[bool] = False
     field_in_list_expression: ClassVar[str] = "{field}:IN [{list}]"
     or_in_operator: ClassVar[str] = "IN"
     list_separator: ClassVar[str] = " "
@@ -78,10 +80,18 @@ class QuickwitBackend(TextQueryBackend):
         field = self.escape_and_quote_field(cond.field)
         if cond.value == "*":  # Handle exists expression
             return f"{field}:*"
-        elif cond.value.startswith("*") or cond.value.endswith("*"):  # Handle wildcards
-            return f'{field}:"{self.convert_value_str(cond.value, state)}"'
-        else:
-            return f'{field}:"{self.convert_value_str(cond.value, state)}"'
+        if cond.value.contains_special():
+            # Wildcards only work in unquoted terms; inside quotes they are a phrase.
+            return f"{field}:{self.convert_value_str(cond.value, state)}"
+        return f"{field}:{self.quote_phrase(cond.value)}"
+
+    def quote_phrase(self, value: SigmaString) -> str:
+        """Quote a string that contains no wildcards as a Quickwit phrase."""
+        plain = "".join(part for part in value.s if isinstance(part, str))
+        escaped = plain.replace(self.escape_char, self.escape_char * 2).replace(
+            self.str_quote, self.escape_char + self.str_quote
+        )
+        return f"{self.str_quote}{escaped}{self.str_quote}"
 
     def convert_condition_or(
         self, cond: ConditionOR, state: ConversionState
@@ -99,15 +109,33 @@ class QuickwitBackend(TextQueryBackend):
     ) -> Union[str, Any]:
         """Conversion of AND conditions"""
         return f" {self.and_token} ".join(
-            self.convert_condition(arg, state) for arg in cond.args
+            self.group_expression.format(expr=self.convert_condition(arg, state))
+            if isinstance(arg, ConditionOR)
+            and not self.decide_convert_condition_as_in_expression(arg, state)
+            else self.convert_condition(arg, state)
+            for arg in cond.args
         )
+
+    def convert_condition_not(
+        self, cond: ConditionNOT, state: ConversionState
+    ) -> Union[str, Any]:
+        """Conversion of NOT conditions"""
+        arg = cond.args[0]
+        expr = self.convert_condition(arg, state)
+        if isinstance(arg, (ConditionAND, ConditionOR, ConditionNOT)) and not (
+            isinstance(arg, ConditionOR)
+            and self.decide_convert_condition_as_in_expression(arg, state)
+        ):
+            expr = self.group_expression.format(expr=expr)
+        return f"{self.not_token} {expr}"
 
     def convert_condition_field_eq_val_cidr(
         self, cond: ConditionFieldEqualsValueExpression, state: ConversionState
     ) -> Union[str, Any]:
         """Conversion of CIDR expressions"""
         cidr = ipaddress.ip_network(cond.value.cidr)
-        return f"{cond.field}:[{cidr.network_address} TO {cidr.broadcast_address}]"
+        field = self.escape_and_quote_field(cond.field)
+        return f"{field}:[{cidr.network_address} TO {cidr.broadcast_address}]"
 
     def escape_and_quote_field(self, field_name: str) -> str:
         """Escape and quote field names if they contain spaces or special characters."""
@@ -122,39 +150,31 @@ class QuickwitBackend(TextQueryBackend):
     ) -> Union[str, Any]:
         """Conversion of field matches compare operation value expressions"""
         return self.compare_op_expression.format(
-            field=cond.field + self.eq_token,
+            field=self.escape_and_quote_field(cond.field) + self.eq_token,
             operator=self.compare_operators[cond.value.op],
             value=cond.value.number,
         )
 
     def convert_value_str(self, value: SigmaString, state: ConversionState) -> str:
-        """Convert a SigmaString into a plain string which can be used in query"""
-        converted = value.convert(
+        """Convert a SigmaString into an unquoted term which can be used in a query"""
+        return value.convert(
             self.escape_char,
             self.wildcard_multi,
             self.wildcard_single,
             self.add_escaped,
             self.filter_chars,
         )
-        return converted
 
     def convert_condition_as_in_expression(
         self, cond: Union[ConditionOR, ConditionAND], state: ConversionState
     ) -> Union[str, Any]:
         """Conversion of OR or AND conditions into in-expressions"""
         return self.field_in_list_expression.format(
-            field=cond.args[0].field,
+            field=self.escape_and_quote_field(cond.args[0].field),
             list=self.list_separator.join(
                 [self.convert_value_str(arg.value, state) for arg in cond.args]
             ),
         )
-
-    def convert_condition_not(
-        self, cond: ConditionNOT, state: ConversionState
-    ) -> Union[str, Any]:
-        """Conversion of NOT conditions"""
-        expr = self.convert_condition(cond.args[0], state)
-        return f"NOT {expr}"
 
     def finalize_query(
         self,

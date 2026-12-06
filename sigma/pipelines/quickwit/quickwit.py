@@ -1,11 +1,11 @@
-from sigma.pipelines.common import logsource_windows, windows_logsource_mapping
 from sigma.pipelines.base import Pipeline
-from sigma.processing.transformations import (
-    FieldMappingTransformation,
-)
+from sigma.pipelines.common import logsource_windows, windows_logsource_mapping
 from sigma.processing.pipeline import (
     ProcessingItem,
     ProcessingPipeline,
+)
+from sigma.processing.transformations import (
+    FieldMappingTransformation,
 )
 
 # TODO: the following code is just an example extend/adapt as required.

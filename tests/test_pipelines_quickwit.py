@@ -1,5 +1,6 @@
 import pytest
 from sigma.collection import SigmaCollection
+
 from sigma.backends.quickwit import QuickwitBackend
 from sigma.pipelines.quickwit import quickwit_windows_pipeline
 
@@ -54,7 +55,7 @@ def test_quickwit_windows_commandline(quickwit_backend):
                     CommandLine: '*whoami*'
                 condition: sel
         """)
-    ) == ['process.command_line:"*whoami*"']
+    ) == ["process.command_line:*whoami*"]
 
 
 def test_quickwit_windows_originalfilename(quickwit_backend):
@@ -89,7 +90,7 @@ def test_quickwit_windows_multiple_fields(quickwit_backend):
                 condition: sel
         """)
     ) == [
-        'winlog.event_id:1 AND process.executable:"*\\\\powershell.exe" AND process.command_line:"*-enc*"'
+        "winlog.event_id:1 AND process.executable:*\\\\powershell.exe AND process.command_line:*-enc*"
     ]
 
 

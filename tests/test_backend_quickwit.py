@@ -1,5 +1,6 @@
 import pytest
 from sigma.collection import SigmaCollection
+
 from sigma.backends.quickwit import QuickwitBackend
 
 
@@ -102,7 +103,7 @@ def test_quickwit_in_expression(quickwit_backend: QuickwitBackend):
                         - valueC*
                 condition: sel
         """)
-    ) == ["fieldA:IN [valueA valueB valueC*]"]
+    ) == ['fieldA:"valueA" OR fieldA:"valueB" OR fieldA:valueC*']
 
 
 def test_quickwit_regex_query(quickwit_backend: QuickwitBackend):
@@ -167,7 +168,7 @@ def test_quickwit_wildcard_query(quickwit_backend: QuickwitBackend):
                     fieldA: value*
                 condition: sel
         """)
-    ) == ['fieldA:"value*"']
+    ) == ["fieldA:value*"]
 
 
 def test_quickwit_range_query(quickwit_backend: QuickwitBackend):
@@ -218,7 +219,7 @@ def test_quickwit_wildcards(quickwit_backend: QuickwitBackend):
                     fieldC: "*val*ue*"
                 condition: sel
         """)
-    ) == ['fieldA:"value*" AND fieldB:"*value" AND fieldC:"*val*ue*"']
+    ) == ["fieldA:value* AND fieldB:*value AND fieldC:*val*ue*"]
 
 
 def test_quickwit_or_with_wildcards(quickwit_backend: QuickwitBackend):
@@ -236,7 +237,7 @@ def test_quickwit_or_with_wildcards(quickwit_backend: QuickwitBackend):
                     fieldB: "*value"
                 condition: 1 of sel*
         """)
-    ) == ['fieldA:"value*" OR fieldB:"*value"']
+    ) == ["fieldA:value* OR fieldB:*value"]
 
 
 def test_quickwit_not_expression(quickwit_backend: QuickwitBackend):
@@ -323,7 +324,7 @@ def test_quickwit_value_modifiers(quickwit_backend: QuickwitBackend):
                     fieldC|startswith: start
                 condition: sel
         """)
-    ) == ['fieldA:"*value*" AND fieldB:"*end" AND fieldC:"start*"']
+    ) == ["fieldA:*value* AND fieldB:*end AND fieldC:start*"]
 
 
 def test_quickwit_null_values(quickwit_backend: QuickwitBackend):
@@ -340,3 +341,143 @@ def test_quickwit_null_values(quickwit_backend: QuickwitBackend):
                 condition: sel
         """)
     ) == ["NOT fieldA:*"]
+
+
+def test_quickwit_not_or_is_grouped(quickwit_backend: QuickwitBackend):
+    assert quickwit_backend.convert(
+        SigmaCollection.from_yaml("""
+            title: Test
+            status: test
+            logsource:
+                category: test_category
+                product: test_product
+            detection:
+                sel1:
+                    fieldA: valueA
+                sel2:
+                    fieldB: valueB
+                condition: not (sel1 or sel2)
+        """)
+    ) == ['NOT (fieldA:"valueA" OR fieldB:"valueB")']
+
+
+def test_quickwit_not_and_is_grouped(quickwit_backend: QuickwitBackend):
+    assert quickwit_backend.convert(
+        SigmaCollection.from_yaml("""
+            title: Test
+            status: test
+            logsource:
+                category: test_category
+                product: test_product
+            detection:
+                sel1:
+                    fieldA: valueA
+                sel2:
+                    fieldB: valueB
+                sel3:
+                    fieldC: valueC
+                condition: sel1 and not (sel2 and sel3)
+        """)
+    ) == ['fieldA:"valueA" AND NOT (fieldB:"valueB" AND fieldC:"valueC")']
+
+
+def test_quickwit_and_of_or_is_grouped(quickwit_backend: QuickwitBackend):
+    assert quickwit_backend.convert(
+        SigmaCollection.from_yaml("""
+            title: Test
+            status: test
+            logsource:
+                category: test_category
+                product: test_product
+            detection:
+                sel1:
+                    fieldA: valueA
+                sel2:
+                    fieldB: valueB
+                sel3:
+                    fieldC: valueC
+                condition: (sel1 or sel2) and sel3
+        """)
+    ) == ['(fieldA:"valueA" OR fieldB:"valueB") AND fieldC:"valueC"']
+
+
+def test_quickwit_embedded_quotes_are_escaped(quickwit_backend: QuickwitBackend):
+    assert quickwit_backend.convert(
+        SigmaCollection.from_yaml("""
+            title: Test
+            status: test
+            logsource:
+                category: test_category
+                product: test_product
+            detection:
+                sel:
+                    fieldA: 'say "hi"'
+                condition: sel
+        """)
+    ) == ['fieldA:"say \\"hi\\""']
+
+
+def test_quickwit_single_char_wildcard(quickwit_backend: QuickwitBackend):
+    assert quickwit_backend.convert(
+        SigmaCollection.from_yaml("""
+            title: Test
+            status: test
+            logsource:
+                category: test_category
+                product: test_product
+            detection:
+                sel:
+                    fieldA: 'va?ue'
+                condition: sel
+        """)
+    ) == ["fieldA:va?ue"]
+
+
+def test_quickwit_wildcard_with_space_is_escaped(quickwit_backend: QuickwitBackend):
+    assert quickwit_backend.convert(
+        SigmaCollection.from_yaml("""
+            title: Test
+            status: test
+            logsource:
+                category: test_category
+                product: test_product
+            detection:
+                sel:
+                    fieldA: 'foo bar*'
+                condition: sel
+        """)
+    ) == ["fieldA:foo\\ bar*"]
+
+
+def test_quickwit_in_expression_escapes_spaces(quickwit_backend: QuickwitBackend):
+    assert quickwit_backend.convert(
+        SigmaCollection.from_yaml("""
+            title: Test
+            status: test
+            logsource:
+                category: test_category
+                product: test_product
+            detection:
+                sel:
+                    fieldA:
+                        - value one
+                        - valueTwo
+                condition: sel
+        """)
+    ) == ["fieldA:IN [value\\ one valueTwo]"]
+
+
+def test_quickwit_compare_quotes_field_name(quickwit_backend: QuickwitBackend):
+    assert quickwit_backend.convert(
+        SigmaCollection.from_yaml("""
+            title: Test
+            status: test
+            logsource:
+                category: test_category
+                product: test_product
+            detection:
+                sel:
+                    field name|gt: 100
+                condition: sel
+        """)
+    ) == ['"field name":>100']

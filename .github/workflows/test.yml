@@ -1,35 +1,63 @@
 name: Test
 on:
   push:
-    branches: [ "*" ]
+    branches: [ "main" ]
   pull_request:
-    branches: [ "*" ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  test:
-    strategy:
-      matrix:
-        python-version: [ '3.9', '3.10', '3.11', '3.12']
-    runs-on: [ ubuntu-latest ]
+  lint:
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v7
       - name: Install Poetry
         run: pipx install poetry
       - name: Set up Python
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: poetry
+      - name: Verify lock file is up to date
+        run: poetry check --lock
+      - name: Install dependencies
+        run: poetry install
+      - name: Ruff lint
+        run: poetry run ruff check .
+      - name: Ruff format
+        run: poetry run ruff format --check .
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: [ "3.11", "3.12", "3.13" ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Poetry
+        run: pipx install poetry
+      - name: Set up Python
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
+          cache: poetry
       - name: Install dependencies
         run: poetry install
       - name: Run tests
         run: poetry run pytest --cov=sigma --cov-report term --cov-report xml:cov.xml -vv
       - name: Store coverage for badge
-        if: ${{ runner.os == 'Linux' }}
+        if: ${{ matrix.python-version == '3.12' }}
         run: poetry run python print-coverage.py >> $GITHUB_ENV
       - name: Create coverage badge
-        if: ${{ github.repository == 'sifex/pySigma-backend-quickwit' && github.event_name == 'push' && runner.os == 'Linux' }}
-        uses: schneegans/dynamic-badges-action@v1.1.0
+        if: ${{ matrix.python-version == '3.12' && github.repository == 'sifex/pySigma-backend-quickwit' && github.event_name == 'push' }}
+        uses: schneegans/dynamic-badges-action@v1.9.0
         with:
           auth: ${{ secrets.GIST_SECRET }}
           gistID: 069da779c05d9acd68207eb3979e037a
@@ -37,3 +65,21 @@ jobs:
           label: Coverage
           message: ${{ env.COVERAGE }}
           color: ${{ env.COVERAGE_COLOR }}
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Poetry
+        run: pipx install poetry
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Build packages
+        run: poetry build
+      - name: Smoke test the built wheel
+        run: |
+          python -m venv /tmp/wheel-test
+          /tmp/wheel-test/bin/pip install dist/*.whl
+          /tmp/wheel-test/bin/python -c "from sigma.backends.quickwit import QuickwitBackend; from sigma.pipelines.quickwit import quickwit_windows_pipeline; print(QuickwitBackend.name)"
